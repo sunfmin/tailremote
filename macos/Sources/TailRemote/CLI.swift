@@ -5,7 +5,7 @@ import Foundation
 /// Invoked when the executable receives a known subcommand (e.g. `tailremote status`).
 enum TailRemoteCLI {
     private static let subcommands = [
-        "start", "stop", "url", "status", "update", "display", "direct", "wake", "help", "--help", "-h"
+        "start", "stop", "url", "status", "update", "display", "direct", "tailscale-port", "wake", "help", "--help", "-h"
     ]
 
     static func shouldHandle(_ args: [String]) -> Bool {
@@ -55,6 +55,8 @@ enum TailRemoteCLI {
             code = runDisplay(args: rest)
         case "direct":
             code = runDirect(args: rest)
+        case "tailscale-port":
+            code = runTailscalePort(args: rest)
         case "wake":
             code = runWake(args: rest)
         default:
@@ -81,6 +83,9 @@ enum TailRemoteCLI {
           tailremote direct on [--port N]    Enable Direct Network (LAN / VPN) listener
           tailremote direct off              Disable Direct Network listener
           tailremote direct rotate-token     Generate a new Direct Network access token
+          tailremote tailscale-port [N|reset]
+                                             Show, set or reset the Tailscale Serve HTTPS port
+                                             (default 7443; $TAILREMOTE_TAILSCALE_PORT overrides)
           tailremote wake <peer|mac>         Send Wake-on-LAN packet to an offline peer or MAC
           tailremote --help                  Show this help message
 
@@ -313,8 +318,8 @@ enum TailRemoteCLI {
             var cfg = SettingsStore.loadDirectNetwork()
             if let enabled = payload["enabled"] as? Bool { cfg.enabled = enabled }
             if let port = payload["port"] as? Int {
-                guard (1024...65535).contains(port), port != Int(TSAccess.localPort), port != TSAccess.remotePort else {
-                    return fail("Direct port must be between 1024 and 65535 (excluding 7443 and 17581).")
+                if let problem = TailscalePort.problem(directPort: port, tailscalePort: TSAccess.remotePort) {
+                    return fail(problem)
                 }
                 cfg.port = UInt16(port)
             }
@@ -344,6 +349,44 @@ enum TailRemoteCLI {
             if enabled, let urls = obj["urls"] as? [String], !urls.isEmpty { printSection("URLs:", urls) }
             return 0
         }
+    }
+
+    private static func runTailscalePort(args: [String]) -> Int32 {
+        let usage = "Usage: tailremote tailscale-port [N|reset]"
+        guard args.count <= 1 else { return fail(usage) }
+        let previous = TSAccess.remotePort
+        guard let arg = args.first else {
+            let source = ProcessInfo.processInfo.environment[TailscalePort.environmentKey] != nil
+                ? "environment \(TailscalePort.environmentKey)"
+                : TailscalePort.stored() != nil ? "preference" : "default"
+            out("Tailscale port: \(previous) (\(source))")
+            return 0
+        }
+        let next: Int?
+        switch arg {
+        case "reset":
+            next = nil
+        case "--help", "-h":
+            out(usage)
+            return 0
+        default:
+            guard let port = Int(arg) else { return fail(usage) }
+            if let problem = TailscalePort.problem(tailscalePort: port, directPort: SettingsStore.loadDirectNetwork().port) {
+                return fail(problem)
+            }
+            next = port
+        }
+        TailscalePort.store(next)
+        let applied = TSAccess.remotePort
+        if applied != previous {
+            // The old Serve route keeps answering on its port until removed.
+            try? TSAccess.removeServeRoute(port: previous)
+        }
+        out("Tailscale port: \(applied) (applies on next `tailremote start`)")
+        if fetchStatus() != nil {
+            out("TailRemote is running; restart it to serve on \(applied): tailremote stop && tailremote start")
+        }
+        return 0
     }
 
     private static func runWake(args: [String]) -> Int32 {

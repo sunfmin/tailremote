@@ -1,0 +1,10 @@
+# Kept between gate runs: the minimal Mbed TLS tailrtc links against and the
+# Swift build, so a landing rebuilds neither from nothing.
+cache = ["tailrtc/.deps", "macos/.build"]
+
+# How factorium gates this repo: the macOS host's Swift tests.
+# The Swift package links tailrtc against the minimal Mbed TLS that
+# tailrtc/scripts/build_mbedtls_min.sh builds into tailrtc/.deps (a no-op
+# when its stamp is current), so the gate builds it first.
+[gate]
+fast = "./tailrtc/scripts/build_mbedtls_min.sh && cd macos && swift test"

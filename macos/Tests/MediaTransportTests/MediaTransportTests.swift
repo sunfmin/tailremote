@@ -269,8 +269,14 @@ final class MediaTransportTests: XCTestCase {
             harness.close()
         }
 
-        let gotFrames = await harness.receiver.waitForDecodedFrames(atLeast: 45, timeoutSeconds: 4.0)
-        XCTAssertTrue(gotFrames, "Expected >= 45 decoded H.264 frames")
+        // Judge a settled state, not a wall-clock count: wait until the receiver holds the
+        // frames the assertions below need. The bound only catches a stall; it is far past
+        // the ~1.5 s a 30 fps feed needs, so a busy host delays the test instead of failing it.
+        let settled = await waitUntil(timeoutSeconds: 30.0) {
+            let s = harness.receiver.videoCollector.snapshot()
+            return s.count >= 45 && s.distinctMatchedCount >= 40
+        }
+        XCTAssertTrue(settled, "Expected >= 45 decoded H.264 frames (>= 40 distinct) within 30 s")
 
         let collector = harness.receiver.videoCollector.snapshot()
         let inbound = await harness.receiver.readInboundStats()

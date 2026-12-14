@@ -68,8 +68,8 @@ final class HostController {
         var next = directConfig
         if let enabled { next.enabled = enabled }
         if let port {
-            guard port >= 1024, port != TSAccess.localPort, port != UInt16(TSAccess.remotePort) else {
-                throw PlatformError("Direct port must be between 1024 and 65535 (excluding 7443 and 17581).", status: 400)
+            if let problem = TailscalePort.problem(directPort: Int(port), tailscalePort: TSAccess.remotePort) {
+                throw PlatformError(problem, status: 400)
             }
             next.port = port
         }

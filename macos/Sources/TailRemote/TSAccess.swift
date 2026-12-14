@@ -2,11 +2,70 @@ import Foundation
 
 /// TailRemote receives HTTPS signaling through a private Tailscale Serve route.
 /// The media socket is negotiated separately using the host's tailnet address.
+/// The HTTPS port Tailscale Serve exposes TailRemote on, and the rules every
+/// TailRemote port keeps. Read from `TAILREMOTE_TAILSCALE_PORT`, else the
+/// `TailscalePort` preference of `com.reddawn.tailremote`, else 7443.
+enum TailscalePort {
+    static let defaultPort = 7443
+    static let environmentKey = "TAILREMOTE_TAILSCALE_PORT"
+    static let preferenceKey = "TailscalePort"
+    static let preferenceDomain = "com.reddawn.tailremote"
+    static let range = 1024...65535
+
+    static var current: Int {
+        resolve(environment: ProcessInfo.processInfo.environment, stored: stored())
+    }
+
+    /// The first usable port of the environment, then the stored preference, then the default.
+    static func resolve(environment: [String: String], stored: Int?) -> Int {
+        if let raw = environment[environmentKey],
+           let port = Int(raw.trimmingCharacters(in: .whitespaces)), isUsable(port) {
+            return port
+        }
+        if let stored, isUsable(stored) { return stored }
+        return defaultPort
+    }
+
+    /// Why `port` cannot be the Tailscale port beside this Direct Network port, or nil when it can.
+    static func problem(tailscalePort port: Int, directPort: UInt16) -> String? {
+        guard isUsable(port), port != Int(directPort) else {
+            return "Tailscale port must be between 1024 and 65535 (excluding \(TSAccess.localPort) and the Direct Network port \(directPort))."
+        }
+        return nil
+    }
+
+    /// Why `port` cannot be the Direct Network port beside this Tailscale port, or nil when it can.
+    static func problem(directPort port: Int, tailscalePort: Int) -> String? {
+        guard isUsable(port), port != tailscalePort else {
+            return "Direct port must be between 1024 and 65535 (excluding \(tailscalePort) and \(TSAccess.localPort))."
+        }
+        return nil
+    }
+
+    private static func isUsable(_ port: Int) -> Bool {
+        range.contains(port) && port != Int(TSAccess.localPort)
+    }
+
+    /// The persisted preference, as `defaults write com.reddawn.tailremote TailscalePort` leaves it.
+    static func stored() -> Int? {
+        let value = CFPreferencesCopyAppValue(preferenceKey as CFString, preferenceDomain as CFString)
+        if let number = value as? NSNumber { return number.intValue }
+        return (value as? String).flatMap { Int($0) }
+    }
+
+    /// Persists `port`, or removes the preference when nil, for every later launch.
+    static func store(_ port: Int?) {
+        CFPreferencesSetAppValue(preferenceKey as CFString, port.map { NSNumber(value: $0) }, preferenceDomain as CFString)
+        CFPreferencesAppSynchronize(preferenceDomain as CFString)
+    }
+}
+
 struct TSAccess: Sendable {
     static let localPort: UInt16 = 17581
     static let localAuthority = "127.0.0.1:\(localPort)"
     static let localURL = URL(string: "http://\(localAuthority)")!
-    static let remotePort = 7443
+    /// The Tailscale Serve HTTPS port this host uses now; see `TailscalePort`.
+    static var remotePort: Int { TailscalePort.current }
 
     let url: URL
     let addresses: [String]
@@ -88,9 +147,11 @@ struct TSAccess: Sendable {
             self.LastSeen = dict["LastSeen"] as? String
         }
 
-        var url: URL? {
+        var url: URL? { url(port: TSAccess.remotePort) }
+
+        func url(port: Int) -> URL? {
             let host = DNSName.trimmingCharacters(in: CharacterSet(charactersIn: "."))
-            return host.isEmpty ? nil : URL(string: "https://\(host):\(TSAccess.remotePort)")
+            return host.isEmpty ? nil : URL(string: "https://\(host):\(port)")
         }
 
         var networkPath: String? {
@@ -236,7 +297,7 @@ struct TSAccess: Sendable {
         }.value
     }
 
-    static func validateStatus(data: Data) throws -> ValidatedStatus {
+    static func validateStatus(data: Data, port: Int = remotePort) throws -> ValidatedStatus {
         let state = try State(data: data)
         if state.BackendState == "Starting" {
             throw AccessError.reconnecting
@@ -245,7 +306,7 @@ struct TSAccess: Sendable {
             throw AccessError("Connect to Tailscale.")
         }
         guard let node = state.Self, let addresses = node.TailscaleIPs,
-              !addresses.isEmpty, let url = node.url, let host = url.host else {
+              !addresses.isEmpty, let url = node.url(port: port), let host = url.host else {
             throw AccessError("A Tailscale address and DNS name are required for HTTPS.")
         }
         guard node.Online else {
@@ -265,7 +326,8 @@ struct TSAccess: Sendable {
 
     private static func configure() throws -> TSAccess {
         let cli = try executable()
-        let validated = try validateStatus(data: run(cli, ["status", "--json"]))
+        let remotePort = remotePort
+        let validated = try validateStatus(data: run(cli, ["status", "--json"]), port: remotePort)
         let authority = "\(validated.host):\(remotePort)"
         let config = try JSONObject.decode(run(cli, ["serve", "status", "--json"]))
         let allowFunnel = config["AllowFunnel"] as? [String: Any]
@@ -286,6 +348,20 @@ struct TSAccess: Sendable {
             _ = try run(cli, ["serve", "--bg", "--https=\(remotePort)", localURL.absoluteString])
         }
         return TSAccess(url: validated.url, addresses: validated.addresses, peers: validated.peers)
+    }
+
+    /// Removes the Serve route on `port` when it is TailRemote's own; leaves any other alone.
+    static func removeServeRoute(port: Int) throws {
+        let cli = try executable()
+        let config = try JSONObject.decode(run(cli, ["serve", "status", "--json"]))
+        let web = config["Web"] as? [String: Any] ?? [:]
+        let ours = web.contains { authority, entry in
+            let handlers = (entry as? [String: Any])?["Handlers"] as? [String: Any]
+            let proxy = (handlers?["/"] as? [String: Any])?["Proxy"] as? String
+            return authority.hasSuffix(":\(port)") && proxy == localURL.absoluteString
+        }
+        guard ours else { return }
+        _ = try run(cli, ["serve", "--https=\(port)", "off"])
     }
 
     private static func run(_ executable: String, _ arguments: [String]) throws -> Data {

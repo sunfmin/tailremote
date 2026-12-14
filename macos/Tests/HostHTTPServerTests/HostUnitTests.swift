@@ -2004,3 +2004,72 @@ final class DropTargetTests: XCTestCase {
         XCTAssertFalse(PlatformDisplayMode.isRefreshRateCompatible(30, with: 0))
     }
 }
+
+// MARK: - TailscalePortTests
+
+final class TailscalePortTests: XCTestCase {
+    private let env = TailscalePort.environmentKey
+
+    func testDefaultsTo7443WhenUnspecified() {
+        XCTAssertEqual(TailscalePort.resolve(environment: [:], stored: nil), 7443)
+    }
+
+    func testStoredPreferenceSetsPort() {
+        XCTAssertEqual(TailscalePort.resolve(environment: [:], stored: 17443), 17443)
+    }
+
+    func testEnvironmentOverridesStoredPreference() {
+        XCTAssertEqual(TailscalePort.resolve(environment: [env: "17443"], stored: 18443), 17443)
+    }
+
+    func testUnusableValuesFallBack() {
+        XCTAssertEqual(TailscalePort.resolve(environment: [env: "abc"], stored: 17443), 17443)
+        XCTAssertEqual(TailscalePort.resolve(environment: [env: "17581"], stored: nil), 7443)
+        XCTAssertEqual(TailscalePort.resolve(environment: [env: "80"], stored: 70000), 7443)
+    }
+
+    func testTailscalePortMustNotCollide() {
+        XCTAssertNil(TailscalePort.problem(tailscalePort: 17443, directPort: 17582))
+        XCTAssertNil(TailscalePort.problem(tailscalePort: 7443, directPort: 17582))
+        XCTAssertNotNil(TailscalePort.problem(tailscalePort: 17581, directPort: 17582))
+        XCTAssertNotNil(TailscalePort.problem(tailscalePort: 17582, directPort: 17582))
+        XCTAssertNotNil(TailscalePort.problem(tailscalePort: 1023, directPort: 17582))
+        XCTAssertNotNil(TailscalePort.problem(tailscalePort: 65536, directPort: 17582))
+    }
+
+    func testDirectPortExcludesConfiguredTailscalePort() {
+        XCTAssertNil(TailscalePort.problem(directPort: 7443, tailscalePort: 17443))
+        let problem = TailscalePort.problem(directPort: 17443, tailscalePort: 17443)
+        XCTAssertEqual(problem, "Direct port must be between 1024 and 65535 (excluding 17443 and 17581).")
+        XCTAssertNotNil(TailscalePort.problem(directPort: 7443, tailscalePort: 7443))
+        XCTAssertNotNil(TailscalePort.problem(directPort: 17581, tailscalePort: 17443))
+    }
+
+    func testStatusURLCarriesConfiguredPort() throws {
+        let json = """
+        {
+          "BackendState": "Running",
+          "Self": {
+            "ID": "self-1",
+            "DNSName": "mac.tail12345.ts.net.",
+            "OS": "macOS",
+            "Online": true,
+            "TailscaleIPs": ["100.64.0.1"]
+          },
+          "CertDomains": ["mac.tail12345.ts.net"]
+        }
+        """
+        let custom = try TSAccess.validateStatus(data: Data(json.utf8), port: 17443)
+        XCTAssertEqual(custom.url.absoluteString, "https://mac.tail12345.ts.net:17443")
+        let standard = try TSAccess.validateStatus(data: Data(json.utf8), port: TailscalePort.defaultPort)
+        XCTAssertEqual(standard.url.absoluteString, "https://mac.tail12345.ts.net:7443")
+    }
+
+    @MainActor func testLocalizedPortHintNamesConfiguredPort() {
+        for code in AppLanguage.strings.keys {
+            let hint = AppLanguage.strings[code]?["direct.portInvalid"] ?? ""
+            XCTAssertTrue(hint.contains("{port}"), "\(code) direct.portInvalid lacks {port}")
+            XCTAssertFalse(hint.contains("7443"), "\(code) direct.portInvalid hardcodes 7443")
+        }
+    }
+}

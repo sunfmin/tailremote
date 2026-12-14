@@ -335,6 +335,22 @@ final class HostHTTPServerTests: XCTestCase {
         XCTAssertEqual(try client.response().status, 404)
     }
 
+    func testCustomTailscalePortHostAndOrigin() async throws {
+        await server.setRemoteURL(URL(string: "https://host.tailnet.test:17443"))
+        let forwarded = ["X-Forwarded-For": "100.64.0.9"]
+        let accepted = try request("/api/state", headers: forwarded.merging(["Host": "host.tailnet.test:17443"]) { $1 })
+        XCTAssertEqual(accepted.status, 200)
+        XCTAssertEqual(try request("/api/offer", method: "POST", headers: forwarded.merging([
+            "Host": "host.tailnet.test:17443", "Origin": "https://host.tailnet.test:17443"
+        ]) { $1 }).status, 200)
+        let mismatched = try request("/api/state", headers: forwarded.merging(["Host": "host.tailnet.test:7443"]) { $1 })
+        XCTAssertEqual(mismatched.status, 403)
+        XCTAssertEqual(mismatched.json["error"] as? String, "Unknown host.")
+        XCTAssertEqual(try request("/api/offer", method: "POST", headers: forwarded.merging([
+            "Host": "host.tailnet.test:17443", "Origin": "https://host.tailnet.test:7443"
+        ]) { $1 }).status, 403)
+    }
+
     func testLoopbackHostOriginAndFunnelSecurity() async throws {
         await server.setRemoteURL(URL(string: "https://host.tailnet.test:7443"))
         XCTAssertEqual(try request(headers: ["Tailscale-Funnel-Request": "true"]).status, 403)

@@ -253,7 +253,7 @@ final class PortEditorViewController: NSViewController {
         applyButton.onClick = { [weak self] in self?.submitDraft() }
 
         let inputRow = HubTheme.makeStack([textField, applyButton], orientation: .horizontal, alignment: .centerY, spacing: 8)
-        footnoteLabel.stringValue = lang.t("direct.portHint")
+        footnoteLabel.stringValue = lang.t("direct.portHint", ["port": String(TSAccess.remotePort)])
         footnoteLabel.preferredMaxLayoutWidth = 196
 
         let stack = HubTheme.makeStack([titleLabel, inputRow, footnoteLabel], orientation: .vertical, alignment: .leading, spacing: 10)
@@ -275,7 +275,7 @@ final class PortEditorViewController: NSViewController {
             footnoteLabel.stringValue = message
             footnoteLabel.textColor = .systemOrange
         } else {
-            footnoteLabel.stringValue = AppLanguage.shared.t("direct.portHint")
+            footnoteLabel.stringValue = AppLanguage.shared.t("direct.portHint", ["port": String(TSAccess.remotePort)])
             footnoteLabel.textColor = .secondaryLabelColor
         }
     }
@@ -288,9 +288,9 @@ final class PortEditorViewController: NSViewController {
         guard !isApplying else { return }
         let lang = AppLanguage.shared
         let trimmed = textField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let num = Int(trimmed), (1024...65535).contains(num),
-              num != Int(TSAccess.localPort), num != TSAccess.remotePort else {
-            setError(lang.t("direct.portInvalid"))
+        guard let num = Int(trimmed),
+              TailscalePort.problem(directPort: num, tailscalePort: TSAccess.remotePort) == nil else {
+            setError(lang.t("direct.portInvalid", ["port": String(TSAccess.remotePort)]))
             return
         }
         isApplying = true
